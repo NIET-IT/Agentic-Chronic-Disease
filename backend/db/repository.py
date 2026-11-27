@@ -1,14 +1,36 @@
 """Repository pattern implementation for chronic disease clinical persistence."""
 
+import hashlib
+import hmac
 import json
+import secrets
 import uuid
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
-from backend.db.database import get_db
+from backend.db.database import check_database_health, get_db
 from backend.core.logging import logger
 
 def _current_timestamp() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _hash_password(password: str) -> str:
+    """Create a salted PBKDF2-HMAC-SHA256 password hash."""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120_000)
+    return f"{salt.hex()}${digest.hex()}"
+
+
+def _verify_password(password: str, stored_hash: str) -> bool:
+    """Verify a plaintext password against a stored PBKDF2-HMAC-SHA256 hash."""
+    try:
+        salt_hex, digest_hex = stored_hash.split("$", 1)
+        salt = bytes.fromhex(salt_hex)
+        expected = bytes.fromhex(digest_hex)
+    except Exception:
+        return False
+    candidate = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120_000)
+    return hmac.compare_digest(candidate, expected)
 
 class ClinicalRepository:
     """Provides abstracted persistence operations for patient assessments and history."""
@@ -315,5 +337,355 @@ class ClinicalRepository:
                             pass
                 records.append(data)
             return records
+
+    @staticmethod
+    def register_clinician(
+        name: str,
+        email: str,
+        password: str,
+        license_id: Optional[str] = None,
+        specialty: Optional[str] = None,
+        hospital: Optional[str] = None,
+        approval_status: str = "pending",
+    ) -> Dict[str, Any]:
+        """Register a new clinician account with hashed credentials (pending admin approval by default)."""
+        normalized_email = email.strip().lower()
+        clean_name = name.strip()
+        if not normalized_email or not clean_name or len(password) < 6:
+            raise ValueError("Valid name, email, and a password of at least 6 characters are required.")
+
+        clean_status = (approval_status or "pending").strip().lower()
+        if clean_status not in {"pending", "approved", "rejected"}:
+            raise ValueError("Invalid clinician approval status.")
+
+        now = _current_timestamp()
+        reviewed_at = now if clean_status != "pending" else None
+        pw_hash = _hash_password(password)
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id, approval_status FROM clinicians WHERE email = ?",
+                (normalized_email,),
+            )
+            existing = cursor.fetchone()
+            if existing is not None:
+                existing_status = (existing["approval_status"] or "pending").lower()
+                if existing_status == "pending":
+                    raise ValueError(
+                        "An account with this email is already registered and pending admin approval."
+                    )
+                if existing_status == "rejected":
+                    raise ValueError(
+                        "Registration for this email was declined by an administrator."
+                    )
+                raise ValueError("An account with this email already exists. Please sign in.")
+
+            cursor.execute(
+                """
+                INSERT INTO clinicians (
+                    name, email, password_hash, license_id, specialty, hospital,
+                    approval_status, reviewed_at, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_name,
+                    normalized_email,
+                    pw_hash,
+                    (license_id or "").strip() or None,
+                    (specialty or "").strip() or None,
+                    (hospital or "").strip() or None,
+                    clean_status,
+                    reviewed_at,
+                    now,
+                ),
+            )
+
+        if clean_status == "pending":
+            ClinicalRepository.record_audit_log(
+                action="CLINICIAN_SIGNUP_PENDING",
+                entity_type="clinician",
+                entity_id=normalized_email,
+                details={"name": clean_name, "specialty": (specialty or "").strip()},
+            )
+
+        return {
+            "name": clean_name,
+            "email": normalized_email,
+            "licenseId": (license_id or "").strip(),
+            "specialty": (specialty or "").strip(),
+            "hospital": (hospital or "").strip(),
+            "approval_status": clean_status,
+            "reviewed_at": reviewed_at,
+        }
+
+    @staticmethod
+    def authenticate_clinician(email: str, password: str) -> Optional[Dict[str, Any]]:
+        """Verify clinician credentials and enforce admin approval status."""
+        normalized_email = email.strip().lower()
+        if not normalized_email or not password:
+            return None
+
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM clinicians WHERE email = ?", (normalized_email,))
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            record = dict(row)
+
+        if not _verify_password(password, record["password_hash"]):
+            return None
+
+        approval_status = (record.get("approval_status") or "pending").strip().lower()
+        if approval_status == "pending":
+            ClinicalRepository.record_audit_log(
+                action="CLINICIAN_LOGIN_BLOCKED_PENDING",
+                entity_type="clinician",
+                entity_id=record["email"],
+                details={"name": record["name"]},
+            )
+            raise PermissionError(
+                "Your registration is awaiting admin approval in Internal Admin before signing in."
+            )
+        if approval_status == "rejected":
+            ClinicalRepository.record_audit_log(
+                action="CLINICIAN_LOGIN_BLOCKED_REJECTED",
+                entity_type="clinician",
+                entity_id=record["email"],
+                details={"name": record["name"]},
+            )
+            raise PermissionError(
+                "Your clinician registration was declined by an administrator."
+            )
+
+        ClinicalRepository.record_audit_log(
+            action="CLINICIAN_LOGIN",
+            entity_type="clinician",
+            entity_id=record["email"],
+            details={"name": record["name"]},
+        )
+
+        return {
+            "name": record["name"],
+            "email": record["email"],
+            "licenseId": record.get("license_id") or "",
+            "specialty": record.get("specialty") or "",
+            "hospital": record.get("hospital") or "",
+            "approval_status": approval_status,
+        }
+
+    @staticmethod
+    def record_audit_log(
+        action: str,
+        entity_type: str,
+        entity_id: str,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Append an administrative or security audit event into audit_logs."""
+        now = _current_timestamp()
+        serialized = json.dumps(details) if details is not None else None
+        with get_db() as conn:
+            conn.execute(
+                """
+                INSERT INTO audit_logs (action, entity_type, entity_id, details, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (action, entity_type, entity_id, serialized, now),
+            )
+
+    @staticmethod
+    def list_clinicians(
+        limit: int = 100,
+        offset: int = 0,
+        approval_status: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return registered clinician accounts without exposing password hashes."""
+        query = """
+            SELECT id, name, email, license_id, specialty, hospital,
+                   approval_status, reviewed_at, created_at
+            FROM clinicians
+            WHERE 1=1
+        """
+        params: List[Any] = []
+        if approval_status:
+            query += " AND LOWER(approval_status) = ?"
+            params.append(approval_status.strip().lower())
+        query += """
+            ORDER BY
+                CASE WHEN LOWER(approval_status) = 'pending' THEN 0
+                     WHEN LOWER(approval_status) = 'approved' THEN 1
+                     ELSE 2 END,
+                id DESC
+            LIMIT ? OFFSET ?
+        """
+        params.extend([limit, offset])
+
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute(query, tuple(params))
+            return [
+                {
+                    "id": row["id"],
+                    "name": row["name"],
+                    "email": row["email"],
+                    "license_id": row["license_id"] or "",
+                    "specialty": row["specialty"] or "",
+                    "hospital": row["hospital"] or "",
+                    "approval_status": (row["approval_status"] or "pending").lower(),
+                    "reviewed_at": row["reviewed_at"],
+                    "created_at": row["created_at"],
+                }
+                for row in cursor.fetchall()
+            ]
+
+    @staticmethod
+    def update_clinician_approval(
+        clinician_id: int,
+        approval_status: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Approve, reject, or reset a clinician account's approval status."""
+        clean_status = approval_status.strip().lower()
+        if clean_status not in {"approved", "rejected", "pending"}:
+            raise ValueError("Invalid approval status.")
+
+        reviewed_at = _current_timestamp() if clean_status != "pending" else None
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT id, name, email, license_id, specialty, hospital, created_at
+                FROM clinicians
+                WHERE id = ?
+                """,
+                (clinician_id,),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return None
+
+            conn.execute(
+                """
+                UPDATE clinicians
+                SET approval_status = ?, reviewed_at = ?
+                WHERE id = ?
+                """,
+                (clean_status, reviewed_at, clinician_id),
+            )
+            record = dict(row)
+
+        action_map = {
+            "approved": "ADMIN_CLINICIAN_APPROVED",
+            "rejected": "ADMIN_CLINICIAN_REJECTED",
+            "pending": "ADMIN_CLINICIAN_RESET_PENDING",
+        }
+        ClinicalRepository.record_audit_log(
+            action=action_map[clean_status],
+            entity_type="clinician",
+            entity_id=record["email"],
+            details={"id": record["id"], "name": record["name"], "status": clean_status},
+        )
+        return {
+            "id": record["id"],
+            "name": record["name"],
+            "email": record["email"],
+            "license_id": record.get("license_id") or "",
+            "specialty": record.get("specialty") or "",
+            "hospital": record.get("hospital") or "",
+            "approval_status": clean_status,
+            "reviewed_at": reviewed_at,
+            "created_at": record["created_at"],
+        }
+
+    @staticmethod
+    def delete_clinician(clinician_id: int) -> Optional[Dict[str, Any]]:
+        """Remove a clinician account by primary key ID and log the action."""
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT id, name, email FROM clinicians WHERE id = ?",
+                (clinician_id,),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            deleted = dict(row)
+            conn.execute("DELETE FROM clinicians WHERE id = ?", (clinician_id,))
+
+        ClinicalRepository.record_audit_log(
+            action="ADMIN_CLINICIAN_DELETED",
+            entity_type="clinician",
+            entity_id=deleted["email"],
+            details={"id": deleted["id"], "name": deleted["name"]},
+        )
+        return deleted
+
+    @staticmethod
+    def list_audit_logs(
+        limit: int = 100,
+        offset: int = 0,
+        action: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Query persisted audit trail entries ordered from newest to oldest."""
+        query = "SELECT id, action, entity_type, entity_id, details, created_at FROM audit_logs WHERE 1=1"
+        params: List[Any] = []
+        if action:
+            query += " AND action = ?"
+            params.append(action)
+        query += " ORDER BY id DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+
+        with get_db() as conn:
+            cursor = conn.cursor()
+            cursor.execute(query, tuple(params))
+            entries = []
+            for row in cursor.fetchall():
+                item = dict(row)
+                if item.get("details"):
+                    try:
+                        item["details"] = json.loads(item["details"])
+                    except Exception:
+                        pass
+                entries.append(item)
+            return entries
+
+    @staticmethod
+    def get_system_overview() -> Dict[str, Any]:
+        """Collect live table counts, risk distribution, and DB connectivity metrics."""
+        db_backend, db_status = check_database_health()
+        tables = (
+            "patients",
+            "clinicians",
+            "assessments",
+            "comprehensive_assessments",
+            "audit_logs",
+        )
+        counts: Dict[str, int] = {}
+        risk_distribution: Dict[str, int] = {"high": 0, "moderate": 0, "low": 0}
+
+        with get_db() as conn:
+            for tbl in tables:
+                row = conn.execute(f"SELECT COUNT(*) AS cnt FROM {tbl}").fetchone()
+                counts[tbl] = int(row["cnt"]) if row else 0
+
+            pending_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM clinicians WHERE LOWER(approval_status) = 'pending'"
+            ).fetchone()
+            counts["pending_approvals"] = int(pending_row["cnt"]) if pending_row else 0
+
+            tier_rows = conn.execute(
+                "SELECT LOWER(risk_tier) AS tier, COUNT(*) AS cnt FROM assessments GROUP BY LOWER(risk_tier)"
+            ).fetchall()
+            for r in tier_rows:
+                tier_key = (r["tier"] or "").strip()
+                if tier_key in risk_distribution:
+                    risk_distribution[tier_key] = int(r["cnt"])
+
+        return {
+            "database_backend": db_backend,
+            "database_status": db_status,
+            "counts": counts,
+            "risk_distribution": risk_distribution,
+        }
 
 clinical_repository = ClinicalRepository()

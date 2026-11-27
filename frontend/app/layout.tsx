@@ -3,9 +3,9 @@ import type { Metadata, Viewport } from 'next'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'AI-Based Chronic Disease Prediction Report | Clinical Decision Support',
-  description: 'Explainable AI-based chronic disease decision support and risk prediction.',
-  generator: 'v0.app',
+  title: 'ChronicCare AI | Clinical Decision Support System',
+  description:
+    'Clinical decision support, calibrated risk stratification, and local SHAP explainability for Type 2 Diabetes and Coronary Artery Disease.',
   icons: {
     icon: [
       {
@@ -28,8 +28,8 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   colorScheme: 'light dark',
   themeColor: [
-    { media: '(prefers-color-scheme: light)', color: 'white' },
-    { media: '(prefers-color-scheme: dark)', color: 'black' },
+    { media: '(prefers-color-scheme: light)', color: '#f8fafc' },
+    { media: '(prefers-color-scheme: dark)', color: '#090e1a' },
   ],
 }
 
@@ -39,8 +39,8 @@ export default function RootLayout({
   children: React.ReactNode
 }>) {
   return (
-    <html lang="en">
-      <body className="antialiased">
+    <html lang="en" suppressHydrationWarning>
+      <body className="antialiased min-h-screen bg-background text-foreground">
         {children}
         {process.env.NODE_ENV === 'production' && <Analytics />}
       </body>

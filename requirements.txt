@@ -10,4 +10,6 @@ pydantic
 joblib
 shap
 httpx
+psycopg2-binary
+python-dotenv
 
