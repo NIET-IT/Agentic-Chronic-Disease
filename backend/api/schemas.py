@@ -1,6 +1,6 @@
 """Pydantic request and response schemas for chronic disease prediction and decision support."""
 
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Literal
 from pydantic import BaseModel, Field
 
 
@@ -10,14 +10,26 @@ from pydantic import BaseModel, Field
 
 class DiabetesInput(BaseModel):
     patient_id: Optional[str] = Field("PT-DEFAULT", description="Patient identifier")
-    HighBP: int = Field(..., ge=0, le=1, description="High blood pressure (0=No, 1=Yes)")
-    HighChol: int = Field(..., ge=0, le=1, description="High cholesterol (0=No, 1=Yes)")
+    patient_name: Optional[str] = Field(None, description="Patient name or alias")
+    raw_age: Optional[float] = Field(None, ge=1.0, le=120.0, description="Exact patient age in years")
+    family_history: Optional[str] = Field(None, description="Family history (Yes/No)")
+    smoking_history: Optional[str] = Field(None, description="Smoking history (Yes/No)")
+    # Section B: Clinical Diabetes Model Inputs (Pima panel)
+    Pregnancies: Optional[float] = Field(None, ge=0.0, le=30.0, description="Number of pregnancies")
+    Glucose: Optional[float] = Field(None, ge=20.0, le=600.0, description="Plasma glucose level (mg/dL)")
+    BloodPressure: Optional[float] = Field(None, ge=20.0, le=220.0, description="Diastolic blood pressure (mmHg)")
+    SkinThickness: Optional[float] = Field(None, ge=0.0, le=120.0, description="Triceps skin fold thickness (mm)")
+    Insulin: Optional[float] = Field(None, ge=0.0, le=1000.0, description="2-hour serum insulin (uU/mL)")
+    DiabetesPedigreeFunction: Optional[float] = Field(None, ge=0.0, le=5.0, description="Diabetes pedigree function")
+    # Core CDC BRFSS classifier inputs (optional when supplied via Pima panel)
+    HighBP: Optional[int] = Field(None, ge=0, le=1, description="High blood pressure (0=No, 1=Yes)")
+    HighChol: Optional[int] = Field(None, ge=0, le=1, description="High cholesterol (0=No, 1=Yes)")
     CholCheck: int = Field(1, ge=0, le=1, description="Cholesterol checked in past 5 years (0=No, 1=Yes)")
     BMI: float = Field(..., ge=10.0, le=80.0, description="Body Mass Index (kg/m2)")
-    Smoker: int = Field(..., ge=0, le=1, description="Smoked >= 100 cigarettes (0=No, 1=Yes)")
+    Smoker: Optional[int] = Field(None, ge=0, le=1, description="Smoked >= 100 cigarettes (0=No, 1=Yes)")
     Stroke: int = Field(0, ge=0, le=1, description="History of stroke (0=No, 1=Yes)")
     HeartDiseaseorAttack: int = Field(0, ge=0, le=1, description="Coronary heart disease or MI (0=No, 1=Yes)")
-    PhysActivity: int = Field(..., ge=0, le=1, description="Physical activity in past 30 days (0=No, 1=Yes)")
+    PhysActivity: Optional[int] = Field(None, ge=0, le=1, description="Physical activity in past 30 days (0=No, 1=Yes)")
     Fruits: int = Field(1, ge=0, le=1, description="Consumes fruit >= 1/day (0=No, 1=Yes)")
     Veggies: int = Field(1, ge=0, le=1, description="Consumes vegetables >= 1/day (0=No, 1=Yes)")
     HvyAlcoholConsump: int = Field(0, ge=0, le=1, description="Heavy alcohol consumption (0=No, 1=Yes)")
@@ -27,8 +39,8 @@ class DiabetesInput(BaseModel):
     MentHlth: float = Field(0.0, ge=0.0, le=30.0, description="Days of poor mental health in past 30 days")
     PhysHlth: float = Field(0.0, ge=0.0, le=30.0, description="Days of physical illness/injury in past 30 days")
     DiffWalk: int = Field(0, ge=0, le=1, description="Difficulty walking or climbing stairs (0=No, 1=Yes)")
-    Sex: int = Field(..., ge=0, le=1, description="Biological sex (0=Female, 1=Male)")
-    Age: int = Field(..., ge=1, le=13, description="Age bracket (1: 18-24 ... 9: 60-64 ... 13: 80+)")
+    Sex: Optional[int] = Field(None, ge=0, le=1, description="Biological sex (0=Female, 1=Male)")
+    Age: Optional[int] = Field(None, ge=1, le=13, description="Age bracket (1: 18-24 ... 9: 60-64 ... 13: 80+)")
     Education: int = Field(4, ge=1, le=6, description="Education level (1 to 6)")
     Income: int = Field(5, ge=1, le=8, description="Income scale (1 to 8)")
     threshold: Optional[float] = Field(0.50, ge=0.05, le=0.95, description="Classification decision threshold")
@@ -36,6 +48,7 @@ class DiabetesInput(BaseModel):
 
 class HeartDiseaseInput(BaseModel):
     patient_id: Optional[str] = Field("PT-DEFAULT", description="Patient identifier")
+    patient_name: Optional[str] = Field(None, description="Patient name or alias")
     age: float = Field(..., ge=18.0, le=120.0, description="Age in years")
     sex: int = Field(..., ge=0, le=1, description="Sex (1=Male, 0=Female)")
     cp: int = Field(..., ge=1, le=4, description="Chest Pain Type (1: Typical Angina, 2: Atypical, 3: Non-Anginal, 4: Asymptomatic)")
@@ -54,6 +67,7 @@ class HeartDiseaseInput(BaseModel):
 
 class ComprehensiveAssessmentInput(BaseModel):
     patient_id: Optional[str] = Field("PT-1001", description="Patient identifier")
+    patient_name: Optional[str] = Field(None, description="Patient name or alias")
     diabetes_data: DiabetesInput
     heart_disease_data: HeartDiseaseInput
 
@@ -204,4 +218,28 @@ class ThresholdSimulationResponse(BaseModel):
     current_threshold: float
     current_prediction: int
     simulations: List[ThresholdSimulationItem]
+
+
+class ClinicianSignupInput(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120, description="Physician full name")
+    email: str = Field(..., min_length=5, max_length=180, description="Institutional email")
+    password: str = Field(..., min_length=6, max_length=128, description="Account password")
+    license_id: Optional[str] = Field(None, max_length=80, description="Medical license / NPI")
+    specialty: Optional[str] = Field(None, max_length=120, description="Clinical specialty")
+    hospital: Optional[str] = Field(None, max_length=180, description="Hospital or institution affiliation")
+
+
+class ClinicianLoginInput(BaseModel):
+    email: str = Field(..., min_length=5, max_length=180, description="Institutional email")
+    password: str = Field(..., min_length=1, max_length=128, description="Account password")
+
+
+class AdminPasscodeInput(BaseModel):
+    passcode: str = Field(..., min_length=1, max_length=256, description="Internal admin passcode from .env")
+
+
+class ClinicianApprovalInput(BaseModel):
+    approval_status: Literal["approved", "rejected", "pending"] = Field(
+        ..., description="Clinician account review status"
+    )
 

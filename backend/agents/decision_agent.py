@@ -144,6 +144,53 @@ class ClinicalDecisionSupportAgent:
                 "action": "A 7% sustained reduction in body weight reduces progression from prediabetes to Type 2 diabetes by up to 58% (Diabetes Prevention Program).",
             })
 
+        # Additional Pima Clinical Biomarker Alerts (when supplied via Panel B)
+        glucose_val = features.get("Glucose")
+        if glucose_val is not None:
+            glu = float(glucose_val)
+            if glu >= 126:
+                alerts.append({
+                    "severity": "High",
+                    "title": f"Hyperglycemic Plasma Glucose ({glu:.0f} mg/dL)",
+                    "description": "Glucose >= 126 mg/dL meets ADA threshold for provisional diabetes diagnosis; confirm with repeat fasting glucose or HbA1c.",
+                })
+                reasoning_trace.append(f"Clinical Rule: Glucose ({glu:.0f} mg/dL) >= 126 mg/dL -> High severity ADA alert.")
+            elif glu >= 100:
+                alerts.append({
+                    "severity": "Moderate",
+                    "title": f"Impaired Fasting Glucose ({glu:.0f} mg/dL)",
+                    "description": "Glucose between 100-125 mg/dL indicates prediabetes range requiring structured nutrition & exercise intervention.",
+                })
+                reasoning_trace.append(f"Clinical Rule: Glucose ({glu:.0f} mg/dL) in prediabetes range (100-125 mg/dL).")
+
+        insulin_val = features.get("Insulin")
+        if insulin_val is not None and float(insulin_val) > 166:
+            ins = float(insulin_val)
+            alerts.append({
+                "severity": "Moderate",
+                "title": f"Elevated Serum Insulin / Insulin Resistance ({ins:.0f} uU/mL)",
+                "description": "Hyperinsulinemia (> 166 uU/mL) suggests significant peripheral insulin resistance.",
+            })
+            reasoning_trace.append(f"Clinical Rule: Serum Insulin ({ins:.0f} uU/mL) > 166 -> Insulin resistance marker added.")
+
+        diastolic_bp = features.get("BloodPressure")
+        if diastolic_bp is not None and float(diastolic_bp) >= 90:
+            dbp = float(diastolic_bp)
+            alerts.append({
+                "severity": "High",
+                "title": f"Elevated Diastolic Blood Pressure ({dbp:.0f} mmHg)",
+                "description": "Diastolic pressure >= 90 mmHg reflects Stage 2 hypertension per AHA/ACC standards and compounds microvascular risk.",
+            })
+
+        dpf_val = features.get("DiabetesPedigreeFunction")
+        fam_hist = str(features.get("family_history") or "").strip().lower()
+        if (dpf_val is not None and float(dpf_val) >= 0.8) or fam_hist == "yes":
+            alerts.append({
+                "severity": "Moderate",
+                "title": "Familial / Hereditary Diabetes Predisposition",
+                "description": "Positive family history or elevated Diabetes Pedigree Function warrants earlier annual glycemic surveillance.",
+            })
+
         # Discussion points for clinician
         if risk_tier == "High":
             discussion_points.append(
